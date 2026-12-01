@@ -1,0 +1,428 @@
+name: Build Tap Drop Dark APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/tap-drop.yml']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Create included Tap Drop source
+        shell: bash
+        run: |
+          set -eu
+          mkdir -p "$(dirname 'settings.gradle')"
+          cat > 'settings.gradle' <<'TAP_DROP_FILE_0_END'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = 'TapDrop'
+          include ':app'
+          TAP_DROP_FILE_0_END
+          mkdir -p "$(dirname 'build.gradle')"
+          cat > 'build.gradle' <<'TAP_DROP_FILE_1_END'
+          plugins { id 'com.android.application' version '8.13.2' apply false }
+          TAP_DROP_FILE_1_END
+          mkdir -p "$(dirname 'gradle.properties')"
+          cat > 'gradle.properties' <<'TAP_DROP_FILE_2_END'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          TAP_DROP_FILE_2_END
+          mkdir -p "$(dirname 'app/build.gradle')"
+          cat > 'app/build.gradle' <<'TAP_DROP_FILE_3_END'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.androiddrop.share'
+              compileSdk 36
+              defaultConfig { applicationId 'com.tapdrop.dark'; minSdk 29; targetSdk 36; versionCode 1; versionName '1.0-dark' }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          dependencies {
+              implementation 'androidx.core:core:1.16.0'
+              implementation 'com.google.android.gms:play-services-nearby:19.5.1'
+          }
+          TAP_DROP_FILE_3_END
+          mkdir -p "$(dirname 'app/src/main/AndroidManifest.xml')"
+          cat > 'app/src/main/AndroidManifest.xml' <<'TAP_DROP_FILE_4_END'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" android:maxSdkVersion="32"/>
+              <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" android:maxSdkVersion="32"/>
+              <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+              <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="32"/>
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32"/>
+              <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>
+              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+              <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>
+              <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation"/>
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+              <application android:label="Tap Drop" android:icon="@drawable/logo" android:theme="@style/AppTheme" android:allowBackup="false" android:usesCleartextTraffic="false">
+                  <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.files" android:exported="false" android:grantUriPermissions="true"><meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/paths"/></provider>
+                  <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize" android:launchMode="singleTop">
+                      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+                      <intent-filter><action android:name="android.intent.action.SEND"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="*/*"/></intent-filter>
+                      <intent-filter><action android:name="android.intent.action.SEND_MULTIPLE"/><category android:name="android.intent.category.DEFAULT"/><data android:mimeType="*/*"/></intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          TAP_DROP_FILE_4_END
+          mkdir -p "$(dirname 'app/src/main/java/com/androiddrop/share/DropPacket.java')"
+          cat > 'app/src/main/java/com/androiddrop/share/DropPacket.java' <<'TAP_DROP_FILE_5_END'
+          package com.androiddrop.share;
+          import java.io.*;
+          import java.util.zip.*;
+
+          /** A single-entry ZIP envelope. Never extracts paths or executes incoming files. */
+          final class DropPacket {
+              static final long LIMIT = 100L * 1024 * 1024;
+              static String safeName(String s) {
+                  if(s==null) return "item";
+                  s=s.replace('\\','/'); s=s.substring(s.lastIndexOf('/')+1);
+                  s=s.replaceAll("[\\p{Cntrl}<>:\"|?*]", "_").trim();
+                  if(s.isEmpty() || s.equals(".") || s.equals("..")) return "item";
+                  return s.length()>120?s.substring(0,120):s;
+              }
+              static long copy(InputStream in, OutputStream out) throws IOException {
+                  byte[] b=new byte[32768]; long total=0; int n;
+                  while((n=in.read(b))!=-1) { total+=n; if(total>LIMIT) throw new IOException("File exceeds 100 MB limit"); out.write(b,0,n); }
+                  return total;
+              }
+              static void pack(InputStream source, File dest, String name) throws IOException {
+                  try (ZipOutputStream z=new ZipOutputStream(new FileOutputStream(dest))) {
+                      z.setLevel(0); z.putNextEntry(new ZipEntry(safeName(name))); copy(source,z); z.closeEntry();
+                  } catch(IOException e){dest.delete();throw e;}
+              }
+              static File unpack(InputStream source, File dest) throws IOException {
+                  if(!dest.mkdirs()&&!dest.isDirectory()) throw new IOException("Could not create inbox");
+                  File f=null;
+                  try(ZipInputStream z=new ZipInputStream(source)) {
+                      ZipEntry e=z.getNextEntry(); if(e==null||e.isDirectory()) throw new IOException("Invalid packet");
+                      f=new File(dest,safeName(e.getName()));
+                      try(OutputStream o=new FileOutputStream(f)){copy(z,o);}
+                      z.closeEntry(); if(z.getNextEntry()!=null) throw new IOException("Unexpected extra file");
+                      return f;
+                  } catch(IOException e){if(f!=null)f.delete();dest.delete();throw e;}
+              }
+              static String vcard(String name,String phone) {
+                  String n=name.replace("\\","\\\\").replace(";","\\;").replace(",","\\,").replace("\r","").replace("\n","\\n");
+                  String p=phone.replaceAll("[^+0-9]", "");
+                  if(p.length()<3||p.length()>20||!p.matches("\\+?[0-9]+")) throw new IllegalArgumentException("Enter a valid telephone number");
+                  return "BEGIN:VCARD\r\nVERSION:3.0\r\nN:;"+n+";;;\r\nFN:"+n+"\r\nTEL;TYPE=CELL:"+p+"\r\nEND:VCARD\r\n";
+              }
+          }
+          TAP_DROP_FILE_5_END
+          mkdir -p "$(dirname 'app/src/main/java/com/androiddrop/share/MainActivity.java')"
+          cat > 'app/src/main/java/com/androiddrop/share/MainActivity.java' <<'TAP_DROP_FILE_6_END'
+          package com.androiddrop.share;
+
+          import android.Manifest;
+          import android.app.*;
+          import android.content.*;
+          import android.content.pm.PackageManager;
+          import android.database.Cursor;
+          import android.graphics.Color;
+          import android.hardware.*;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.os.*;
+          import android.provider.OpenableColumns;
+          import android.view.*;
+          import android.widget.*;
+          import androidx.core.content.FileProvider;
+          import com.google.android.gms.nearby.Nearby;
+          import com.google.android.gms.nearby.connection.*;
+          import java.io.*;
+          import java.nio.charset.StandardCharsets;
+          import java.util.*;
+          import java.util.concurrent.*;
+
+          public class MainActivity extends Activity implements SensorEventListener {
+              private final int BG=0xff080b10, PANEL=0xff151c28, MINT=0xff699cff, WHITE=0xffffffff, MUTED=0xff9ba9bc;
+              private static final String SERVICE="com.androiddrop.share.nearby.touch.v2";
+              private static final int PICK=101, PERM=102, SAVE=103;
+              private LinearLayout root, peers, inbox; private TextView status, mode, selection;
+              private EditText alias; private ConnectionsClient client;
+              private final Map<String,String> devices=new LinkedHashMap<>();
+              private final Map<Long,Payload> incoming=new HashMap<>();
+              private final Map<Long,File> outgoing=new HashMap<>();
+              private final ExecutorService io=Executors.newSingleThreadExecutor();
+              private final Handler handler=new Handler(Looper.getMainLooper());
+              private String connected=null, pending=null, permissionAction=""; private boolean visible=false, scanning=false, sending=false;
+              private final TouchGate gate=new TouchGate();
+              private boolean caseMode=true;
+              private static final byte[] BUMP="ADROP_TOUCH_V2".getBytes(StandardCharsets.UTF_8);
+              private SensorManager sensors; private Sensor motion; private boolean foreground=false, sensorReady=false;
+              private final float[] gravity=new float[3]; private boolean gravityInit=false; private long sensorStart=0,lastImpact=-10000;
+              private final Runnable gateExpiry=()->{if(!gate.ready(SystemClock.elapsedRealtime())&&connected!=null){drawPeers();if(!sending&&incoming.isEmpty())status("Touch unlock expired. Gently tap the tops together again.");}};
+              private File exportFile; private ArrayList<Uri> selected=new ArrayList<>();
+              private final Runnable expire=()->{if(visible||scanning){client.stopAdvertising();client.stopDiscovery();visible=false;scanning=false;devices.clear();drawPeers();status("Discovery expired. Start again when ready.");}};
+              @Override public void onCreate(Bundle state){super.onCreate(state);client=Nearby.getConnectionsClient(this);caseMode=getPreferences(0).getBoolean("caseMode",true);build();sensors=(SensorManager)getSystemService(SENSOR_SERVICE);if(sensors!=null){motion=sensors.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);if(motion==null)motion=sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);}readShare(getIntent());}
+              @Override protected void onNewIntent(Intent i){super.onNewIntent(i);setIntent(i);readShare(i);}
+              private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
+              private GradientDrawable shape(int c,int r){GradientDrawable d=new GradientDrawable();d.setColor(c);d.setCornerRadius(dp(r));return d;}
+              private TextView label(String s,int size,int c,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(c);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
+              private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
+              private void add(LinearLayout to,View v,int gap){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(gap);to.addView(v,p);}
+              private LinearLayout panel(){LinearLayout p=column();p.setPadding(dp(16),dp(14),dp(16),dp(14));p.setBackground(shape(PANEL,18));return p;}
+              private Button button(String s,boolean primary,Runnable r){Button b=new Button(this);b.setAllCaps(false);b.setText(s);b.setTextSize(15);b.setTextColor(primary?BG:WHITE);b.setBackground(shape(primary?MINT:0xff263141,12));b.setMinHeight(dp(48));b.setPadding(dp(12),dp(8),dp(12),dp(8));b.setOnClickListener(v->r.run());return b;}
+              private void two(LinearLayout p,Button a,Button b){LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);LinearLayout.LayoutParams x=new LinearLayout.LayoutParams(0,-2,1);x.rightMargin=dp(8);row.addView(a,x);row.addView(b,new LinearLayout.LayoutParams(0,-2,1));add(p,row,8);}
+              private EditText edit(String hint,String val){EditText e=new EditText(this);e.setSingleLine(true);e.setTextColor(WHITE);e.setHintTextColor(MUTED);e.setText(val);e.setHint(hint);e.setTextSize(15);e.setPadding(dp(12),dp(10),dp(12),dp(10));e.setBackground(shape(0xff080b10,10));return e;}
+              private void build(){
+                  ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(BG);root=column();root.setPadding(dp(18),dp(18),dp(18),dp(24));scroll.addView(root);setContentView(scroll);
+                  scroll.setOnApplyWindowInsetsListener((v,in)->{if(Build.VERSION.SDK_INT>=30){android.graphics.Insets b=in.getInsets(WindowInsets.Type.systemBars());v.setPadding(b.left,b.top,b.right,b.bottom);}else v.setPadding(in.getSystemWindowInsetLeft(),in.getSystemWindowInsetTop(),in.getSystemWindowInsetRight(),in.getSystemWindowInsetBottom());return in;});
+                  add(root,label("TAP DROP   •   DARK EDITION",13,MINT,true),4);add(root,label("Connect. Tap. Share.",32,WHITE,true),10);add(root,label("Touch to share with Tap Drop, or use Apple Drop via Quick Share.",15,MUTED,false),4);
+                  LinearLayout discover=panel();add(root,discover,20);add(discover,label("Nearby devices",21,WHITE,true),0);mode=label("Not visible · no active connection",13,MINT,false);add(discover,mode,6);
+                  alias=edit("Device display name",getPreferences(0).getString("alias","Tap Drop "+Build.MODEL));add(discover,alias,12);
+                  two(discover,button("Receive · go visible",true,()->permissions("receive")),button("Find devices",false,()->permissions("find")));
+                  add(discover,button("Stop / disconnect",false,this::stop),8);peers=column();add(discover,peers,10);status=label("Select a file first. Pair both phones, compare codes, then gently touch their top edges together.",13,MUTED,false);add(discover,status,10);
+                  Switch softTouch=new Switch(this);softTouch.setText("Case mode · sensitive touch");softTouch.setTextColor(WHITE);softTouch.setTextSize(15);softTouch.setChecked(caseMode);add(discover,softTouch,10);
+                  add(discover,label("On for gentle taps through protective cases. Turn off if normal movement triggers detection. Both paired phones must still detect a tap; this is not a physical contact sensor.",13,MUTED,false),4);
+                  softTouch.setOnCheckedChangeListener((v,on)->{if(sending||!incoming.isEmpty()){if(on!=caseMode)v.setChecked(caseMode);return;}if(on==caseMode)return;caseMode=on;getPreferences(0).edit().putBoolean("caseMode",on).apply();resetGate();drawPeers();status(on?"Case mode enabled. Gently tap the top edges of the cases together.":"Standard touch sensitivity enabled.");});
+                  LinearLayout actions=panel();add(root,actions,16);add(actions,label("Send something",21,WHITE,true),0);add(actions,label("Choose a file or create a shareable item.",13,MUTED,false),4);
+                  two(actions,button("Files",true,()->pick("*/*")),button("Photos / screenshots",false,()->pick("image/*")));
+                  two(actions,button("Send a link",false,this::link),button("Exchange contacts",false,this::contact));selection=label("No item selected",13,MUTED,false);add(actions,selection,10);add(actions,button("Touch Drop · share selected item",true,this::chooseRoute),8);
+                  LinearLayout apple=panel();add(root,apple,16);add(apple,label("Apple Drop",20,WHITE,true),0);add(apple,label("Send to an iPhone, iPad or Mac through system Quick Share on a supported phone. This separate mode does not enforce the touch gesture.",14,MUTED,false),6);add(apple,button("Send with AirDrop / Quick Share",true,this::confirmApple),10);add(apple,button("Receive from Apple",false,this::appleReceive),8);add(apple,button("Check supported phones",false,()->openWeb("https://www.android.com/quick-share/with-iphone/")),8);
+                  LinearLayout cash=panel();add(root,cash,16);add(cash,label("Money  ·  Locked",20,WHITE,true),0);add(cash,label("No bank account linked. Payments are disabled in this build; no money can move.",14,MUTED,false),6);add(cash,button("About bank linking",false,this::bank),10);
+                  LinearLayout saved=panel();add(root,saved,16);add(saved,label("Received files",20,WHITE,true),0);add(saved,label("Stored privately until you choose to open, export or delete them.",13,MUTED,false),5);inbox=column();add(saved,inbox,6);drawInbox();
+                  add(root,label("Independent app • No affiliation with Apple or Google",12,MUTED,false),18);
+              }
+              private void status(String s){status.setText(s);}
+              private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
+              private void err(Exception e){status("Error: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()));}
+              private String name(){String n=alias.getText().toString().trim();if(n.isEmpty())n="Tap Drop";if(n.length()>48)n=n.substring(0,48);getPreferences(0).edit().putString("alias",n).apply();return n;}
+              private void permissions(String action){
+                  ArrayList<String> p=new ArrayList<>();
+                  if(Build.VERSION.SDK_INT>=31){p.add(Manifest.permission.BLUETOOTH_SCAN);p.add(Manifest.permission.BLUETOOTH_CONNECT);p.add(Manifest.permission.BLUETOOTH_ADVERTISE);}
+                  if(Build.VERSION.SDK_INT>=33)p.add(Manifest.permission.NEARBY_WIFI_DEVICES);else {p.add(Manifest.permission.ACCESS_FINE_LOCATION);p.add(Manifest.permission.ACCESS_COARSE_LOCATION);p.add(Manifest.permission.READ_EXTERNAL_STORAGE);}
+                  p.removeIf(a->checkSelfPermission(a)==PackageManager.PERMISSION_GRANTED);permissionAction=action;
+                  if(p.isEmpty())startMode(action);else requestPermissions(p.toArray(new String[0]),PERM);
+              }
+              @Override public void onRequestPermissionsResult(int req,String[] p,int[] results){super.onRequestPermissionsResult(req,p,results);if(req==PERM){if(results.length==0){status("Permission request cancelled.");return;}for(int r:results)if(r!=PackageManager.PERMISSION_GRANTED){status("Nearby permission denied. Touch sharing is unavailable.");return;}startMode(permissionAction);}}
+              private void startMode(String action){
+                  if(!sensorReady){toast("Motion sensor unavailable. Touch-only sharing is disabled.");return;}if(connected!=null||pending!=null){toast("Disconnect first.");return;}stop();String n=name();
+                  if(action.equals("receive")){visible=true;client.startAdvertising(n,SERVICE,lifecycle,new AdvertisingOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()).addOnSuccessListener(v->{if(visible)status("Visible for 10 minutes. Keep Tap Drop open.");}).addOnFailureListener(e->{visible=false;drawPeers();err(e);});}
+                  else {scanning=true;client.startDiscovery(SERVICE,discovery,new DiscoveryOptions.Builder().setStrategy(Strategy.P2P_POINT_TO_POINT).build()).addOnSuccessListener(v->{if(scanning)status("Searching for Tap Drop devices…");}).addOnFailureListener(e->{scanning=false;drawPeers();err(e);});}
+                  drawPeers();handler.postDelayed(expire,600000);
+              }
+              private void stop(){resetGate();handler.removeCallbacks(expire);client.stopAdvertising();client.stopDiscovery();client.stopAllEndpoints();visible=false;scanning=false;connected=null;pending=null;devices.clear();incoming.clear();for(File f:outgoing.values())f.delete();outgoing.clear();sending=false;drawPeers();status("Disconnected. Not visible.");}
+              private final EndpointDiscoveryCallback discovery=new EndpointDiscoveryCallback(){
+                  public void onEndpointFound(String id,DiscoveredEndpointInfo i){if(scanning){devices.put(id,i.getEndpointName());drawPeers();}}
+                  public void onEndpointLost(String id){devices.remove(id);drawPeers();}
+              };
+              private void drawPeers(){if(peers==null)return;peers.removeAllViews();mode.setText(connected!=null?(gate.ready(SystemClock.elapsedRealtime())?"Touch detected · one transfer unlocked":"Paired · waiting for top-edge touch"):visible?"Visible to nearby devices":scanning?"Searching nearby…":"Not visible · no active connection");
+                  if(connected!=null){add(peers,label("Paired device: "+devices.getOrDefault(connected,connected),15,WHITE,true),3);return;}
+                  if(pending!=null){add(peers,label("Pairing request pending…",14,MUTED,false),2);return;}
+                  for(Map.Entry<String,String> e:devices.entrySet()){String id=e.getKey();add(peers,button(e.getValue()+"   ·   Connect",false,()->{if(pending!=null||connected!=null)return;pending=id;drawPeers();client.requestConnection(name(),id,lifecycle).addOnFailureListener(x->{pending=null;drawPeers();err(x);});}),6);}
+              }
+              private final ConnectionLifecycleCallback lifecycle=new ConnectionLifecycleCallback(){
+                  public void onConnectionInitiated(String id,ConnectionInfo info){
+                      if((!visible&&!scanning&&pending==null)||(connected!=null&&!id.equals(connected))||(pending!=null&&!id.equals(pending))){client.rejectConnection(id);return;}pending=id;devices.put(id,info.getEndpointName());drawPeers();
+                      AlertDialog d=new AlertDialog.Builder(MainActivity.this).setTitle("Pair with "+info.getEndpointName()).setMessage("Compare this code on both devices before accepting:\n\n"+info.getAuthenticationDigits()+"\n\nOnly accept a person you trust. Pairing alone does not permit files. Gently tap both phone tops together to unlock one transfer.").setPositiveButton("Codes match",(a,b)->{if(id.equals(pending))client.acceptConnection(id,payloads).addOnFailureListener(e->{pending=null;drawPeers();err(e);});}).setNegativeButton("Reject",(a,b)->{client.rejectConnection(id);pending=null;drawPeers();}).setOnCancelListener(a->{client.rejectConnection(id);pending=null;drawPeers();}).create();d.show();
+                  }
+                  public void onConnectionResult(String id,ConnectionResolution result){if(!id.equals(pending))return;pending=null;if(result.getStatus().isSuccess()){connected=id;resetGate();visible=false;scanning=false;client.stopAdvertising();client.stopDiscovery();handler.removeCallbacks(expire);status("Paired. With both apps open, gently tap the tops together to unlock one transfer.");}else status("Connection declined or failed.");drawPeers();}
+                  public void onDisconnected(String id){if(id.equals(connected)||id.equals(pending)){resetGate();connected=null;pending=null;incoming.clear();sending=false;for(File f:outgoing.values())f.delete();outgoing.clear();drawPeers();status("Peer disconnected.");}}
+              };
+              private void pick(String mime){Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType(mime);i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);startActivityForResult(i,PICK);}
+              private void readShare(Intent i){if(i==null)return;String act=i.getAction();if(!Intent.ACTION_SEND.equals(act)&&!Intent.ACTION_SEND_MULTIPLE.equals(act))return;ArrayList<Uri> u=new ArrayList<>();if(Intent.ACTION_SEND.equals(act)){Uri v=i.getParcelableExtra(Intent.EXTRA_STREAM);if(v!=null&&"content".equals(v.getScheme()))u.add(v);}else {ArrayList<Uri> vs=i.getParcelableArrayListExtra(Intent.EXTRA_STREAM);if(vs!=null)for(Uri v:vs)if(v!=null&&"content".equals(v.getScheme()))u.add(v);}
+                  if(!u.isEmpty())select(u);else {CharSequence t=i.getCharSequenceExtra(Intent.EXTRA_TEXT);if(t!=null)generated("shared-text.txt",t.toString());}}
+              private void select(ArrayList<Uri> u){resetGate();drawPeers();selected=u;selection.setText(u.size()+" selected · "+(u.isEmpty()?"":fileName(u.get(0))));}
+              private String fileName(Uri u){try(Cursor c=getContentResolver().query(u,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)){if(c!=null&&c.moveToFirst())return DropPacket.safeName(c.getString(0));}catch(Exception ignored){}return "shared-item";}
+              private void generated(String name,String contents){try{File dir=new File(getCacheDir(),"outgoing/"+UUID.randomUUID());if(!dir.mkdirs())throw new IOException("Storage unavailable");File f=new File(dir,name);try(OutputStream o=new FileOutputStream(f)){o.write(contents.getBytes(StandardCharsets.UTF_8));}select(new ArrayList<>(Collections.singletonList(uri(f))));}catch(Exception e){err(e);}}
+              private Uri uri(File f){return FileProvider.getUriForFile(this,getPackageName()+".files",f);}
+              private void link(){EditText e=edit("https://example.com","");LinearLayout p=panel();add(p,e,0);new AlertDialog.Builder(this).setTitle("Share a link").setView(p).setPositiveButton("Prepare",(d,w)->{String s=e.getText().toString().trim();Uri u=Uri.parse(s);if(!("https".equalsIgnoreCase(u.getScheme())||"http".equalsIgnoreCase(u.getScheme()))||u.getHost()==null){toast("Enter a valid web link starting with https:// or http://");return;}generated("link.txt",s+"\n");}).setNegativeButton("Cancel",null).show();}
+              private void contact(){LinearLayout p=panel();EditText n=edit("Your name","");EditText t=edit("Phone number with country code","");t.setInputType(android.text.InputType.TYPE_CLASS_PHONE);add(p,n,0);add(p,t,8);add(p,label("Creates a vCard. Only share with a person you trust. Both people can send their own card.",13,MUTED,false),8);new AlertDialog.Builder(this).setTitle("My contact card").setView(p).setPositiveButton("Prepare card",(d,w)->{try{if(n.getText().toString().trim().isEmpty())throw new IllegalArgumentException("Enter a name");generated("contact.vcf",DropPacket.vcard(n.getText().toString(),t.getText().toString()));}catch(Exception e){toast(e.getMessage());}}).setNegativeButton("Cancel",null).show();}
+              private void resetGate(){gate.reset();handler.removeCallbacks(gateExpiry);}
+              private void unlocked(){drawPeers();status("Touch matched! Share one item within 20 seconds.");handler.removeCallbacks(gateExpiry);handler.postDelayed(gateExpiry,TouchGate.OPEN_MS+50);}
+              @Override protected void onResume(){super.onResume();foreground=true;gravityInit=false;sensorStart=SystemClock.elapsedRealtime();sensorReady=motion!=null&&sensors.registerListener(this,motion,10000);if(connected!=null){drawPeers();status(sensorReady?"Gently tap both phone tops together.":"Motion sensor unavailable.");}}
+              @Override protected void onPause(){foreground=false;sensorReady=false;if(sensors!=null)sensors.unregisterListener(this);resetGate();drawPeers();super.onPause();}
+              @Override public void onAccuracyChanged(Sensor sensor,int accuracy){}
+              @Override public void onSensorChanged(SensorEvent e){
+                  if(!foreground||!sensorReady)return;
+                  float x=e.values[0],y=e.values[1],z=e.values[2];
+                  if(e.sensor.getType()==Sensor.TYPE_ACCELEROMETER){
+                      if(!gravityInit){gravity[0]=x;gravity[1]=y;gravity[2]=z;gravityInit=true;return;}
+                      gravity[0]=.85f*gravity[0]+.15f*x;gravity[1]=.85f*gravity[1]+.15f*y;gravity[2]=.85f*gravity[2]+.15f*z;
+                      x-=gravity[0];y-=gravity[1];z-=gravity[2];
+                  }
+                  long now=SystemClock.elapsedRealtime();
+                  if(connected==null||sending||!incoming.isEmpty()||gate.ready(now)||now-sensorStart<700||now-lastImpact<800||!TouchGate.topImpact(x,y,z,caseMode))return;
+                  lastImpact=now;String id=connected;
+                  boolean matched=gate.local(now);
+                  client.sendPayload(id,Payload.fromBytes(BUMP)).addOnFailureListener(error->{if(id.equals(connected)){resetGate();drawPeers();status("Touch signal failed. Try again.");}});
+                  if(matched)unlocked();else status("Local touch detected. Waiting for matching touch on paired phone…");
+              }
+              private void chooseRoute(){if(selected.isEmpty()){toast("Select an item first.");return;}if(selected.size()!=1){toast("Touch sharing supports one item at a time.");return;}nearbySend(selected.get(0));}
+              private void confirmApple(){
+                  if(selected.isEmpty()){toast("Select files, a photo, link or contact first.");return;}
+                  if(sending||!incoming.isEmpty()){toast("Wait until the current transfer finishes.");return;}
+                  final ArrayList<Uri> items=new ArrayList<>(selected);
+                  new AlertDialog.Builder(this).setTitle("Share with Apple devices?")
+                      .setMessage("This hands the selected items to Android's system share menu. Choose Quick Share, then your intended Apple device. The recipient must enable AirDrop for Everyone for 10 Minutes and accept. The touch requirement does not apply to this separate mode. Only continue if you trust the recipient.")
+                      .setNegativeButton("Cancel",null).setPositiveButton("Open share menu",(d,w)->systemShare(items)).show();
+              }
+              private void systemShare(ArrayList<Uri> items){
+                  if(items.isEmpty()||sending||!incoming.isEmpty())return;
+                  try{
+                      String type=getContentResolver().getType(items.get(0));
+                      if(fileName(items.get(0)).toLowerCase(Locale.ROOT).endsWith(".vcf"))type="text/x-vcard";
+                      if(type==null)type="application/octet-stream";
+                      for(int a=1;a<items.size();a++){
+                          String next=getContentResolver().getType(items.get(a));
+                          if(!type.equals(next)){
+                              if(next!=null&&type.contains("/")&&next.startsWith(type.substring(0,type.indexOf('/')+1)))type=type.substring(0,type.indexOf('/')+1)+"*";
+                              else type="*/*";
+                          }
+                      }
+                      Intent share=new Intent(items.size()==1?Intent.ACTION_SEND:Intent.ACTION_SEND_MULTIPLE);
+                      share.setType(type);
+                      if(items.size()==1)share.putExtra(Intent.EXTRA_STREAM,items.get(0));else share.putParcelableArrayListExtra(Intent.EXTRA_STREAM,items);
+                      ClipData clips=ClipData.newUri(getContentResolver(),"Tap Drop",items.get(0));
+                      for(int a=1;a<items.size();a++)clips.addItem(new ClipData.Item(items.get(a)));
+                      share.setClipData(clips);share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                      stop(); // Separate transports; invalidate any previous touch session.
+                      startActivity(Intent.createChooser(share,"Choose Quick Share"));
+                      status("Opened system share menu. Tap Drop cannot verify the transfer result.");
+                  }catch(Exception e){err(e);}
+              }
+              private void appleReceive(){
+                  new AlertDialog.Builder(this).setTitle("Receive from an iPhone, iPad or Mac")
+                      .setMessage("On a supported Android phone, enable Wi-Fi and Bluetooth. Open Quick Share in Quick Settings and choose Receive or Everyone for 10 minutes. On Samsung, enable Share with Apple devices in Quick Share settings if available. Ask the Apple user to select AirDrop and choose your Android phone. Accept the incoming request. Received files are managed by Quick Share in Downloads, not the Tap Drop inbox. This mode does not enforce the touch gesture.")
+                      .setPositiveButton("OK",null).setNeutralButton("Official guide",(d,w)->openWeb("https://www.android.com/quick-share/with-iphone/")).show();
+              }
+              private void nearbySend(Uri u){if(connected==null){toast("Pair with a nearby device first.");return;}if(sending||!incoming.isEmpty()){toast("A transfer is already in progress.");return;}if(!foreground||!gate.ready(SystemClock.elapsedRealtime())){toast("Gently touch both phone tops together first.");return;}final String id=connected;final String fn=fileName(u);sending=true;status("Preparing "+fn+"…");io.execute(()->{File f=null;try{f=File.createTempFile("drop-",".zip",getCacheDir());try(InputStream in=getContentResolver().openInputStream(u)){if(in==null)throw new IOException("Cannot open item");DropPacket.pack(in,f,fn);}final File packet=f;runOnUiThread(()->{if(!id.equals(connected)||!foreground||!gate.consume(SystemClock.elapsedRealtime())){packet.delete();sending=false;drawPeers();status("Touch unlock expired or connection changed. Tap again to send.");return;}drawPeers();try{Payload p=Payload.fromFile(packet);outgoing.put(p.getId(),packet);client.sendPayload(id,p).addOnFailureListener(e->{outgoing.remove(p.getId());packet.delete();sending=false;err(e);});status("Sending "+fn+"…");}catch(Exception e){packet.delete();sending=false;err(e);}});}catch(Exception e){if(f!=null)f.delete();runOnUiThread(()->{sending=false;err(e);});}});}
+              private final PayloadCallback payloads=new PayloadCallback(){
+                  public void onPayloadReceived(String id,Payload p){if(!id.equals(connected)||!foreground){client.cancelPayload(p.getId());return;}
+                      if(p.getType()==Payload.Type.BYTES){if(sensorReady&&!sending&&incoming.isEmpty()&&Arrays.equals(BUMP,p.asBytes())&&gate.peer(SystemClock.elapsedRealtime()))unlocked();return;}
+                      if(p.getType()!=Payload.Type.FILE||sending||!incoming.isEmpty()||!gate.consume(SystemClock.elapsedRealtime())){client.cancelPayload(p.getId());if(p.getType()==Payload.Type.FILE)cleanup(p);status("Blocked: a fresh matched touch is required.");return;}drawPeers();incoming.put(p.getId(),p);status("Receiving file…");}
+                  public void onPayloadTransferUpdate(String id,PayloadTransferUpdate u){long pid=u.getPayloadId();if(!incoming.containsKey(pid)&&!outgoing.containsKey(pid))return;if(u.getTotalBytes()>DropPacket.LIMIT+1024*1024){client.cancelPayload(pid);status("Transfer exceeds size limit.");}
+                      if(u.getStatus()==PayloadTransferUpdate.Status.IN_PROGRESS){long total=u.getTotalBytes();if(total>0)status((outgoing.containsKey(pid)?"Sending ":"Receiving ")+(int)(100.0*u.getBytesTransferred()/total)+"%");return;}
+                      File sent=outgoing.remove(pid);Payload received=incoming.remove(pid);boolean ok=u.getStatus()==PayloadTransferUpdate.Status.SUCCESS;
+                      if(sent!=null){sent.delete();sending=false;status(ok?"Transfer sent.":"Transfer interrupted.");}
+                      if(received!=null){if(ok)receive(received);else {cleanup(received);status("Receive interrupted.");}}
+                  }
+              };
+              private void cleanup(Payload p){try{Uri u=p.asFile().asUri();if(u!=null)getContentResolver().delete(u,null,null);}catch(Exception ignored){}}
+              private void receive(Payload p){io.execute(()->{File dest=new File(getFilesDir(),"inbox/"+UUID.randomUUID());try{Uri source=p.asFile().asUri();if(source==null)throw new IOException("Missing received file");File f;try(InputStream in=getContentResolver().openInputStream(source)){if(in==null)throw new IOException("Cannot read received file");f=DropPacket.unpack(in,dest);}runOnUiThread(()->{status("Received: "+f.getName());drawInbox();});}catch(Exception e){runOnUiThread(()->err(e));}finally{cleanup(p);}});}
+              private String mime(File f){String n=f.getName();if(n.toLowerCase(Locale.ROOT).endsWith(".vcf"))return "text/x-vcard";String ext=android.webkit.MimeTypeMap.getFileExtensionFromUrl(n);String m=android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase(Locale.ROOT));return m==null?"application/octet-stream":m;}
+              private void drawInbox(){if(inbox==null)return;inbox.removeAllViews();File[] dirs=new File(getFilesDir(),"inbox").listFiles();boolean any=false;if(dirs!=null){Arrays.sort(dirs,(a,b)->Long.compare(b.lastModified(),a.lastModified()));for(File dir:dirs){File[] fs=dir.listFiles();if(fs==null)continue;for(File f:fs){if(!f.isFile())continue;any=true;add(inbox,button(f.getName()+"  ·  "+(f.length()/1024)+" KB",false,()->fileActions(f)),7);}}}if(!any)add(inbox,label("No received items yet.",14,MUTED,false),8);}
+              private void fileActions(File f){new AlertDialog.Builder(this).setTitle(f.getName()).setItems(new String[]{"Open / import (only if trusted)","Save a copy", "Share again", "Delete"},(d,w)->{if(w==0){try{Intent i=new Intent(Intent.ACTION_VIEW);i.setDataAndType(uri(f),mime(f));i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);startActivity(i);}catch(Exception e){toast("No compatible app installed. Save a copy instead.");}}else if(w==1){exportFile=f;Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType(mime(f));i.putExtra(Intent.EXTRA_TITLE,f.getName());startActivityForResult(i,SAVE);}else if(w==2){select(new ArrayList<>(Collections.singletonList(uri(f))));chooseRoute();}else new AlertDialog.Builder(this).setTitle("Delete this received file?").setPositiveButton("Delete",(a,b)->{f.delete();f.getParentFile().delete();drawInbox();}).setNegativeButton("Cancel",null).show();}).show();}
+              @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(result!=RESULT_OK||data==null)return;if(req==PICK){ArrayList<Uri> u=new ArrayList<>();if(data.getClipData()!=null)for(int i=0;i<data.getClipData().getItemCount();i++)u.add(data.getClipData().getItemAt(i).getUri());else if(data.getData()!=null)u.add(data.getData());select(u);}else if(req==SAVE&&exportFile!=null&&data.getData()!=null){File f=exportFile;Uri dest=data.getData();exportFile=null;io.execute(()->{try(InputStream in=new FileInputStream(f);OutputStream out=getContentResolver().openOutputStream(dest)){if(out==null)throw new IOException("Cannot save");DropPacket.copy(in,out);runOnUiThread(()->toast("Copy saved."));}catch(Exception e){runOnUiThread(()->err(e));}});}}
+              private void bank(){new AlertDialog.Builder(this).setTitle("Bank account not linked").setMessage("Real payments are disabled. A future release needs a regulated payment provider, verified account linking and bank authorisation for each transfer. Tap Drop never asks for banking passwords or stores bank credentials.").setPositiveButton("OK",null).setNeutralButton("UK Open Banking",(d,w)->openWeb("https://www.openbanking.org.uk/")).show();}
+              private void openWeb(String url){try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));}catch(Exception e){toast("No browser available.");}}
+              @Override protected void onStop(){super.onStop();if(visible||scanning){client.stopAdvertising();client.stopDiscovery();visible=false;scanning=false;handler.removeCallbacks(expire);devices.clear();drawPeers();status("Discovery stopped while app is in background.");}}
+              @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);client.stopAdvertising();client.stopDiscovery();client.stopAllEndpoints();io.shutdown();super.onDestroy();}
+          }
+          TAP_DROP_FILE_6_END
+          mkdir -p "$(dirname 'app/src/main/java/com/androiddrop/share/TouchGate.java')"
+          cat > 'app/src/main/java/com/androiddrop/share/TouchGate.java' <<'TAP_DROP_FILE_7_END'
+          package com.androiddrop.share;
+
+          /** A best-effort gesture gate, not proof of physical proximity. All times are local monotonic milliseconds. */
+          final class TouchGate {
+              static final long MATCH_MS=1500, OPEN_MS=20000;
+              private long local=-1, peer=-1, opened=-1;
+              static boolean topImpact(float x,float y,float z) {
+                  return topImpact(x,y,z,false);
+              }
+              static boolean topImpact(float x,float y,float z,boolean caseMode) {
+                  // Positive Y points to the top on naturally portrait phones. A top-edge impact decelerates towards -Y.
+                  float minimum=caseMode?0.95f:1.8f;
+                  return Float.isFinite(x)&&Float.isFinite(y)&&Float.isFinite(z)&&y<=-minimum && -y>=1.6f*Math.max(Math.abs(x),Math.abs(z));
+              }
+              void reset(){local=peer=opened=-1;}
+              boolean ready(long now){return opened>=0 && now>=opened && now-opened<=OPEN_MS;}
+              boolean local(long now){if(ready(now))return false; local=now;return match(now);}
+              boolean peer(long now){if(ready(now))return false; peer=now;return match(now);}
+              private boolean match(long now){if(local>=0&&peer>=0&&Math.abs(local-peer)<=MATCH_MS){opened=now;local=peer=-1;return true;}return false;}
+              boolean consume(long now){if(!ready(now))return false;reset();return true;}
+          }
+          TAP_DROP_FILE_7_END
+          mkdir -p "$(dirname 'app/src/main/res/drawable/logo.xml')"
+          cat > 'app/src/main/res/drawable/logo.xml' <<'TAP_DROP_FILE_8_END'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108"><path android:fillColor="#080B10" android:pathData="M0,0H108V108H0Z"/><path android:strokeColor="#699CFF" android:strokeWidth="5" android:strokeLineCap="round" android:fillColor="#00000000" android:pathData="M24,56 A30,30 0,0 1,84 56 M34,56 A20,20 0,0 1,74 56 M44,56 A10,10 0,0 1,64 56 M54,61 L54,83 M43,72 L54,83 L65,72"/></vector>
+          TAP_DROP_FILE_8_END
+          mkdir -p "$(dirname 'app/src/main/res/values/styles.xml')"
+          cat > 'app/src/main/res/values/styles.xml' <<'TAP_DROP_FILE_9_END'
+          <resources><style name="AppTheme" parent="android:style/Theme.Material.NoActionBar"><item name="android:fontFamily">sans</item><item name="android:colorAccent">#699CFF</item><item name="android:windowBackground">#080B10</item><item name="android:statusBarColor">#080B10</item><item name="android:navigationBarColor">#080B10</item><item name="android:windowLightStatusBar">false</item></style></resources>
+          TAP_DROP_FILE_9_END
+          mkdir -p "$(dirname 'app/src/main/res/xml/paths.xml')"
+          cat > 'app/src/main/res/xml/paths.xml' <<'TAP_DROP_FILE_10_END'
+          <paths><cache-path name="outgoing" path="outgoing/"/><files-path name="inbox" path="inbox/"/></paths>
+          TAP_DROP_FILE_10_END
+          mkdir -p "$(dirname 'tests/PacketTest.java')"
+          cat > 'tests/PacketTest.java' <<'TAP_DROP_FILE_11_END'
+          package com.androiddrop.share;
+          import java.io.*;
+          import java.nio.file.*;
+          import java.util.*;
+          import java.util.zip.*;
+          public class PacketTest {
+            static void check(boolean ok,String name){if(!ok)throw new AssertionError(name);System.out.println("PASS "+name);}
+            public static void main(String[] args)throws Exception{
+              Path dir=Files.createTempDirectory("drop-test");byte[] data=new byte[1024*1024];new Random(42).nextBytes(data);
+              File packet=dir.resolve("packet.zip").toFile();DropPacket.pack(new ByteArrayInputStream(data),packet,"../sample.bin");
+              File result=DropPacket.unpack(new FileInputStream(packet),dir.resolve("inbox").toFile());check(result.getName().equals("sample.bin"),"safe filename");check(Arrays.equals(data,Files.readAllBytes(result.toPath())),"binary round trip");
+              check(DropPacket.safeName("..\\..\\evil.exe").equals("evil.exe"),"Windows path sanitised");check(DropPacket.safeName("..").equals("item"),"dot path sanitised");
+              String card=DropPacket.vcard("A, B; C\nD","+44 7700 900123");check(card.contains("TEL;TYPE=CELL:+447700900123")&&card.contains("A\\, B\\; C\\nD"),"vCard escaping and phone format");
+              boolean rejected=false;try{DropPacket.vcard("A","+12+34");}catch(IllegalArgumentException e){rejected=true;}check(rejected,"invalid phone rejected");
+              ByteArrayOutputStream b=new ByteArrayOutputStream();try(ZipOutputStream z=new ZipOutputStream(b)){for(String name:new String[]{"a","b"}){z.putNextEntry(new ZipEntry(name));z.write(1);z.closeEntry();}}
+              rejected=false;try{DropPacket.unpack(new ByteArrayInputStream(b.toByteArray()),dir.resolve("bad").toFile());}catch(IOException e){rejected=true;}check(rejected,"multi-entry packet rejected");check(!Files.exists(dir.resolve("bad/a")),"failed extraction cleaned up");
+            }
+          }
+          TAP_DROP_FILE_11_END
+          mkdir -p "$(dirname 'tests/TouchGateTest.java')"
+          cat > 'tests/TouchGateTest.java' <<'TAP_DROP_FILE_12_END'
+          package com.androiddrop.share;
+          public final class TouchGateTest {
+              static int count=0; static void check(boolean ok){if(!ok)throw new AssertionError("Case "+(count+1));count++;}
+              public static void main(String[] args){
+                  TouchGate g=new TouchGate();
+                  check(!g.consume(0));check(!g.local(100));check(!g.ready(100));
+                  check(g.peer(800));check(g.ready(800));check(g.consume(900));check(!g.consume(901));
+                  check(!g.peer(1000));check(!g.local(3000));check(!g.ready(3000));
+                  check(g.peer(3400));check(!g.ready(23401));check(!g.consume(23401));
+                  g.reset();check(!g.peer(30000));check(g.local(30200));g.reset();check(!g.ready(30201));
+                  check(TouchGate.topImpact(.2f,-3f,.2f));check(!TouchGate.topImpact(3f,-.2f,.2f));check(!TouchGate.topImpact(.2f,3f,.2f));check(!TouchGate.topImpact(.2f,-.5f,.2f));check(!TouchGate.topImpact(Float.NaN,-3f,0));
+                  // Illustrative softened impacts, not measurements of real phone cases.
+                  check(TouchGate.topImpact(.2f,-1.05f,.2f,true));
+                  check(!TouchGate.topImpact(.2f,-1.05f,.2f,false));
+                  check(!TouchGate.topImpact(.2f,-.8f,.2f,true));
+                  check(!TouchGate.topImpact(1.0f,-1.05f,.2f,true));
+                  check(!TouchGate.topImpact(.2f,-1.05f,1.0f,true));
+                  check(!TouchGate.topImpact(.2f,1.05f,.2f,true));
+                  check(!TouchGate.topImpact(0,Float.POSITIVE_INFINITY,0,true));
+                  g.reset();check(!g.local(40000));check(!g.ready(40000));
+                  check(g.peer(40800));check(g.consume(40900));check(!g.consume(40901));
+                  System.out.println(count+" touch gate tests passed");
+              }
+          }
+          TAP_DROP_FILE_12_END
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Run local logic tests
+        run: |
+          mkdir -p test-classes
+          javac -d test-classes app/src/main/java/com/androiddrop/share/{DropPacket,TouchGate}.java tests/*.java
+          java -cp test-classes com.androiddrop.share.PacketTest
+          java -cp test-classes com.androiddrop.share.TouchGateTest
+      - uses: android-actions/setup-android@v3
+      - name: Install SDK
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - name: Build APK
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Prepare APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk Tap-Drop-Dark.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Tap-Drop-Dark-APK
+          path: Tap-Drop-Dark.apk
+          if-no-files-found: error
+          retention-days: 14
